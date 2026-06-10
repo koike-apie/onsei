@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <!-- GitHub Pages 上で SharedArrayBuffer (WASM threading) を有効にする -->
+  <script src="coi-serviceworker.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>onsei — ブラウザで動く日本語音声合成</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0b0f1a;
+      --surface:   #141929;
+      --border:    #252d45;
+      --accent:    #6366f1;
+      --accent-h:  #4f52d6;
+      --accent-d:  rgba(99,102,241,.15);
+      --text:      #e2e8f0;
+      --muted:     #64748b;
+      --success:   #22c55e;
+      --danger:    #ef4444;
+      --warn:      #f59e0b;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Hiragino Sans', 'Yu Gothic', 'Noto Sans JP', system-ui, sans-serif;
+      min-height: 100vh;
+      padding: 2.5rem 1rem 4rem;
+    }
+
+    .container { max-width: 680px; margin: 0 auto; }
+
+    /* ── Header ── */
+    header { text-align: center; margin-bottom: 2rem; }
+    header h1 {
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: -.03em;
+      background: linear-gradient(135deg, #818cf8, #a78bfa 60%, #c084fc);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    header p { margin-top: .45rem; color: var(--muted); font-size: .88rem; }
+
+    /* ── Device badge ── */
+    #device-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: .4rem;
+      margin-top: .8rem;
+      padding: .25rem .75rem;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      font-size: .75rem;
+      color: var(--muted);
+      background: var(--surface);
+    }
+    #device-badge .dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    #device-badge.gpu .dot { background: var(--success); }
+    #device-badge.cpu .dot { background: var(--warn); }
+
+    /* ── Card ── */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 1rem;
+      padding: 1.6rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.2rem;
+    }
+
+    label {
+      display: block;
+      font-size: .75rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      margin-bottom: .35rem;
+    }
+
+    textarea, select, input[type="range"], input[type="number"] {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+      color: var(--text);
+      font-family: inherit;
+      font-size: .95rem;
+      outline: none;
+      transition: border-color .15s;
+    }
+    textarea { padding: .7rem .9rem; min-height: 110px; resize: vertical; }
+    select   { padding: .6rem .9rem; cursor: pointer; appearance: none; }
+    textarea:focus, select:focus { border-color: var(--accent); }
+
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+
+    /* speed slider */
+    .speed-wrap { display: flex; align-items: center; gap: .65rem; }
+    input[type="range"] {
+      flex: 1;
+      padding: 0;
+      border: none;
+      background: transparent;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .speed-val {
+      min-width: 2.8rem;
+      text-align: right;
+      font-size: .88rem;
+      color: var(--text);
+    }
+
+    /* ── Generate button ── */
+    .gen-btn {
+      width: 100%;
+      padding: .8rem;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: .6rem;
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: .5rem;
+      transition: background .15s, transform .1s;
+    }
+    .gen-btn:hover:not(:disabled) { background: var(--accent-h); }
+    .gen-btn:active:not(:disabled) { transform: scale(.98); }
+    .gen-btn:disabled { opacity: .5; cursor: not-allowed; }
+    .gen-btn .spinner {
+      width: 18px; height: 18px;
+      border: 2.5px solid rgba(255,255,255,.35);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+      display: none;
+    }
+    .gen-btn.loading .spinner { display: block; }
+    .gen-btn.loading .btn-label { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Status ── */
+    .status {
+      font-size: .82rem;
+      text-align: center;
+      min-height: 1.2em;
+      color: var(--muted);
+    }
+    .status.error   { color: var(--danger); }
+    .status.success { color: var(--success); }
+    .status.warn    { color: var(--warn); }
+
+    /* ── Progress bar ── */
+    .progress-wrap { display: none; flex-direction: column; gap: .35rem; }
+    .progress-wrap.visible { display: flex; }
+    .progress-label { font-size: .78rem; color: var(--muted); }
+    .progress-bar-bg {
+      width: 100%;
+      height: 5px;
+      background: var(--border);
+      border-radius: 9999px;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 9999px;
+      transition: width .25s ease;
+      width: 0%;
+    }
+
+    /* ── Result ── */
+    .result { display: none; flex-direction: column; gap: .75rem; }
+    .result.visible { display: flex; }
+    audio {
+      width: 100%;
+      border-radius: .5rem;
+      accent-color: var(--accent);
+    }
+    .dl-btn {
+      display: block;
+      width: 100%;
+      padding: .55rem;
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+      background: transparent;
+      color: var(--muted);
+      text-align: center;
+      text-decoration: none;
+      font-size: .85rem;
+      font-family: inherit;
+      cursor: pointer;
+      transition: border-color .15s, color .15s;
+    }
+    .dl-btn:hover { border-color: var(--accent); color: var(--text); }
+
+    /* ── Footer ── */
+    footer {
+      text-align: center;
+      margin-top: 2rem;
+      font-size: .78rem;
+      color: var(--muted);
+    }
+    footer a { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>onsei</h1>
+      <p>AI が訪問者のブラウザで直接音声を生成します — サーバー不要・完全無料</p>
+      <div id="device-badge">
+        <span class="dot"></span>
+        <span id="device-label">デバイスを確認中...</span>
+      </div>
+    </header>
+
+    <div class="card">
+      <!-- テキスト入力 -->
+      <div>
+        <label>テキスト</label>
+        <textarea id="text" placeholder="こんにちは！今日はとても良い天気ですね。&#10;&#10;Shift+Enter で改行、Enter で生成できます。"></textarea>
+      </div>
+
+      <!-- ボイス選択 + 話速 -->
+      <div class="row-2">
+        <div>
+          <label>ボイス</label>
+          <select id="voice">
+            <optgroup label="🇯🇵 日本語（女性）">
+              <option value="jf_alpha">jf_alpha — Alpha</option>
+              <option value="jf_gongitsune">jf_gongitsune — Gon Kitsune</option>
+              <option value="jf_nezumi">jf_nezumi — Nezumi</option>
+              <option value="jf_tebukuro">jf_tebukuro — Tebukuro</option>
+            </optgroup>
+            <optgroup label="🇯🇵 日本語（男性）">
+              <option value="jm_kumo">jm_kumo — Kumo</option>
+            </optgroup>
+          </select>
+        </div>
+        <div>
+          <label>話速 <span id="speed-disp">1.0×</span></label>
+          <div class="speed-wrap">
+            <input type="range" id="speed" min="0.5" max="2.0" step="0.1" value="1.0"
+              oninput="document.getElementById('speed-disp').textContent = (+this.value).toFixed(1) + '×'">
+          </div>
+        </div>
+      </div>
+
+      <!-- ダウンロード中プログレスバー -->
+      <div class="progress-wrap" id="progress-wrap">
+        <div class="progress-label" id="progress-label">モデルをダウンロード中...</div>
+        <div class="progress-bar-bg">
+          <div class="progress-bar" id="progress-bar"></div>
+        </div>
+      </div>
+
+      <!-- 生成ボタン -->
+      <button class="gen-btn" id="gen-btn" onclick="generate()" disabled>
+        <div class="spinner"></div>
+        <span class="btn-label">音声を生成</span>
+      </button>
+
+      <!-- ステータス表示 -->
+      <div class="status" id="status">モデルを読み込み中... 初回は数十秒かかります</div>
+
+      <!-- 結果 -->
+      <div class="result" id="result">
+        <label>生成された音声</label>
+        <audio id="player" controls></audio>
+        <a class="dl-btn" id="dl-btn" download="kokoro_output.wav">⬇ ダウンロード</a>
+      </div>
+    </div>
+
+    <footer>
+      Powered by
+      <a href="https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX" target="_blank">Kokoro-82M</a>
+      ·
+      <a href="https://github.com/somniumism/kokoro-js-ja" target="_blank">kokoro-js-ja</a>
+      — テキストや音声はブラウザ外に送信されません
+    </footer>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
